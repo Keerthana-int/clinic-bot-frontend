@@ -1,0 +1,121 @@
+name: Deploy Clinic Bot Portal to ECS
+
+on:
+  push:
+    branches:
+      - main
+      - dev
+  workflow_dispatch:
+
+env:
+  AWS_REGION: ap-south-1
+  ECR_REPOSITORY: linqmd-dev-clinic-bot-portal
+  ECS_SERVICE: linqmd-dev-clinic-bot-portal
+  ECS_CLUSTER: linqmd-dev-ecs
+  ECS_TASK_DEFINITION: linqmd-dev-clinic-bot-portal
+
+jobs:
+  deploy:
+    name: Deploy
+    runs-on: ubuntu-latest
+    environment: production
+
+    steps:
+    - name: Checkout
+      uses: actions/checkout@v4
+
+    - name: Configure AWS credentials
+      uses: aws-actions/configure-aws-credentials@v4
+      with:
+        aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+        aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+        aws-region: ${{ env.AWS_REGION }}
+
+    - name: Login to Amazon ECR
+      id: login-ecr
+      uses: aws-actions/amazon-ecr-login@v2
+
+    # NEXT_PUBLIC_* are baked in at build time; set API/WebSocket URLs from branch (like aimr front end)
+    - name: Determine API and WebSocket URLs from branch
+      id: api-url
+      run: |
+        BRANCH_NAME="${{ github.ref_name }}"
+        echo "🌿 Detected branch: $BRANCH_NAME"
+        API_URL="https://dev1.linqmd.com/clinic-bot"
+        # WebSocket: same host, wss (or ws) + path /clinic-bot/api/ws/
+        # if echo "$API_URL" | grep -q '^https'; then
+        WS_URL="wss${API_URL#https}/api/ws/"
+        NEXT_PUBLIC_FORM_ASSISTANT_WS_URL="wss${API_URL#https}/api/ws-form-assistant/"
+        # else
+        #   WS_URL="ws${API_URL#http}/api/ws/"
+        #   NEXT_PUBLIC_FORM_ASSISTANT_WS_URL="ws${API_URL#http}/api/ws-form-assistant/"
+        # fi
+        echo "API_URL=$API_URL" >> $GITHUB_OUTPUT
+        echo "WS_URL=$WS_URL" >> $GITHUB_OUTPUT
+        echo "NEXT_PUBLIC_FORM_ASSISTANT_WS_URL=$NEXT_PUBLIC_FORM_ASSISTANT_WS_URL" >> $GITHUB_OUTPUT
+        echo "✅ NEXT_PUBLIC_API_URL=$API_URL"
+        echo "✅ NEXT_PUBLIC_WEBSOCKET_URL=$WS_URL"
+        echo "✅ NEXT_PUBLIC_FORM_ASSISTANT_WS_URL=$NEXT_PUBLIC_FORM_ASSISTANT_WS_URL"
+
+    - name: Determine app URL from branch (for metadataBase / favicon under sub-path)
+      id: app-url
+      run: |
+        BRANCH_NAME="${{ github.ref_name }}"
+        echo "APP_URL=https://dev1.linqmd.com" >> $GITHUB_OUTPUT
+       
+    - name: Build, tag, and push image to Amazon ECR
+      id: build-image
+      env:
+        ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
+        IMAGE_TAG: ${{ github.sha }}
+        NEXT_PUBLIC_BASE_PATH: /clinic-bot/portal
+        NEXT_PUBLIC_APP_URL: ${{ steps.app-url.outputs.APP_URL }}
+        NEXT_PUBLIC_API_URL: ${{ steps.api-url.outputs.API_URL }}
+        NEXT_PUBLIC_WEBSOCKET_URL: ${{ steps.api-url.outputs.WS_URL }}
+        NEXT_PUBLIC_FORM_ASSISTANT_WS_URL: ${{ steps.api-url.outputs.NEXT_PUBLIC_FORM_ASSISTANT_WS_URL }}
+        NEXT_PUBLIC_OTP_TEST_MODE: "false"
+        NEXT_PUBLIC_LOG_LEVEL: "info"
+      run: |
+        echo "🔨 Building with build args:"
+        echo "  NEXT_PUBLIC_BASE_PATH=$NEXT_PUBLIC_BASE_PATH"
+        echo "  NEXT_PUBLIC_APP_URL=$NEXT_PUBLIC_APP_URL"
+        echo "  NEXT_PUBLIC_API_URL=$NEXT_PUBLIC_API_URL"
+        echo "  NEXT_PUBLIC_WEBSOCKET_URL=$NEXT_PUBLIC_WEBSOCKET_URL"
+        echo "  NEXT_PUBLIC_OTP_TEST_MODE=$NEXT_PUBLIC_OTP_TEST_MODE"
+        echo "  NEXT_PUBLIC_LOG_LEVEL=$NEXT_PUBLIC_LOG_LEVEL"
+        echo "  NEXT_PUBLIC_FORM_ASSISTANT_WS_URL=$NEXT_PUBLIC_FORM_ASSISTANT_WS_URL"
+        docker build \
+          --build-arg BUILD_SHA="${{ github.sha }}" \
+          --build-arg NEXT_PUBLIC_BASE_PATH="$NEXT_PUBLIC_BASE_PATH" \
+          --build-arg NEXT_PUBLIC_APP_URL="$NEXT_PUBLIC_APP_URL" \
+          --build-arg NEXT_PUBLIC_API_URL="$NEXT_PUBLIC_API_URL" \
+          --build-arg NEXT_PUBLIC_WEBSOCKET_URL="$NEXT_PUBLIC_WEBSOCKET_URL" \
+          --build-arg NEXT_PUBLIC_OTP_TEST_MODE="$NEXT_PUBLIC_OTP_TEST_MODE" \
+          --build-arg NEXT_PUBLIC_LOG_LEVEL="$NEXT_PUBLIC_LOG_LEVEL" \
+          -t $ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG .
+        docker push $ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG
+        docker tag $ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG $ECR_REGISTRY/$ECR_REPOSITORY:latest
+        docker push $ECR_REGISTRY/$ECR_REPOSITORY:latest
+        echo "image=$ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG" >> $GITHUB_OUTPUT
+
+    - name: Download task definition
+      run: |
+        aws ecs describe-task-definition \
+          --task-definition ${{ env.ECS_TASK_DEFINITION }} \
+          --query taskDefinition > task-definition.json
+
+    - name: Fill in the new image ID in the Amazon ECS task definition
+      id: task-def
+      uses: aws-actions/amazon-ecs-render-task-definition@v1
+      with:
+        task-definition: task-definition.json
+        container-name: clinic-bot-portal
+        image: ${{ steps.build-image.outputs.image }}
+
+    - name: Deploy Amazon ECS task definition
+      uses: aws-actions/amazon-ecs-deploy-task-definition@v1
+      with:
+        task-definition: ${{ steps.task-def.outputs.task-definition }}
+        service: ${{ env.ECS_SERVICE }}
+        cluster: ${{ env.ECS_CLUSTER }}
+        wait-for-service-stability: true

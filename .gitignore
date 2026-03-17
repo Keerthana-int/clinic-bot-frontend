@@ -1,0 +1,30 @@
+# Dependencies
+/node_modules
+
+# Git lock (if a previous operation was interrupted, remove .git/index.lock locally)
+.git/index.lock
+
+# Optional: uncomment if you use npm only and want to avoid committing other package manager locks
+# /pnpm-lock.yaml
+# /yarn.lock
+.env    
+.env.development.local
+.env.test.local
+.env.production.local   
+.next/   
+.next/standalone/   
+
+# Virtual Environment
+venv/
+.venv/
+ENV/
+env/
+
+# Python cache files
+__pycache__/
+*.py[cod]
+
+
+# IDE settings (like VS Code)
+.vscode/
+.idea/
