@@ -1,0 +1,6 @@
+
+> nextn@0.1.0 typecheck
+> tsc --noEmit
+
+src/components/ui/OtpForm.tsx(235,6): error TS1472: 'catch' or 'finally' expected.
+src/components/ui/OtpForm.tsx(515,4): error TS1005: '}' expected.
